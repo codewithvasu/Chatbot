@@ -1,6 +1,3 @@
-<<<<<<< HEAD
-# Chatbot
-=======
 # Company Multi-Department RAG Chatbot (Ollama + FastAPI + React)
 
 A 100% local, privacy-first internal company AI chatbot with:
@@ -69,4 +66,3 @@ Open `http://localhost:5173` in your browser.
 1. **Hard Department Boundary:** Every department has its own ChromaDB collection (`dept_<name>`). Normal users can never query another department's collection—the backend enforces department & tier directly from the database on every request.
 2. **Vertical Tier Filter:** Documents tagged `min_tier=3` are strictly filtered out via ChromaDB metadata (`tier <= user.tier`) for Tier 1 and Tier 2 users.
 3. **Instant Revocation:** Updating a user's tier or deactivating their account takes effect immediately on the next request.
->>>>>>> a237a57 (update the code)
