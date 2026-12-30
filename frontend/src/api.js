@@ -1,68 +1,43 @@
 import axios from "axios";
+import { consumeEvents } from "./stream";
 
-export const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const baseURL = (import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://127.0.0.1:8000" : "")).replace(/\/$/, "");
+const api = axios.create({ baseURL, timeout: 15000 });
+const expire = () => window.dispatchEvent(new Event("session-expired"));
 
-const api = axios.create({
-  baseURL: API_BASE,
-});
-
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem("token");
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
+api.interceptors.request.use(config => {
+  const token = sessionStorage.getItem("token");
+  if (token) config.headers.Authorization = "Bearer " + token;
   return config;
 });
+api.interceptors.response.use(r => r, err => {
+  if (err.response?.status === 401 && err.config?.url !== "/auth/login") expire();
+  return Promise.reject(err);
+});
 
-/**
- * Streams NDJSON chunks from /chat/stream with Authorization header.
- */
-export async function streamChat({ question, targetDepartment, onSources, onToken, onDone, onError }) {
-  const token = localStorage.getItem("token");
-  const response = await fetch(`${API_BASE}/chat/stream`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      question,
-      target_department: targetDepartment || null,
-    }),
+function detail(value) {
+  if (Array.isArray(value)) return value.map(x => x.msg).join(" ");
+  return typeof value === "string" ? value : "";
+}
+
+export function problem(err) {
+  return detail(err.response?.data?.detail) ||
+    (err.code === "ERR_NETWORK" || err.name === "TypeError" ? "Cannot reach the server. Check the backend connection." :
+      err.message || "Request failed. Please retry.");
+}
+
+export async function streamChat(payload, signal, receive) {
+  const response = await fetch(baseURL + "/chat/stream", {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + sessionStorage.getItem("token") },
+    body: JSON.stringify(payload)
   });
-
+  if (response.status === 401) expire();
   if (!response.ok) {
-    let errText = "Chat request failed";
-    try {
-      const errJson = await response.json();
-      errText = errJson.detail || errText;
-    } catch {
-      // ignore parse error
-    }
-    throw new Error(errText);
+    const body = await response.json().catch(() => ({}));
+    throw new Error(detail(body.detail) || "Chat request failed. Please retry.");
   }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      const evt = JSON.parse(line);
-      if (evt.type === "sources" && onSources) onSources(evt.sources || []);
-      else if (evt.type === "token" && onToken) onToken(evt.content || "");
-      else if (evt.type === "error" && onError) onError(evt.message || "Unknown stream error");
-      else if (evt.type === "done" && onDone) onDone();
-    }
-  }
+  return consumeEvents(response.body, receive);
 }
 
 export default api;

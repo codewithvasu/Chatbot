@@ -1,5 +1,17 @@
+# Local configuration, uploaded information and generated files
 .env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite*
+chroma_data/
 venv/
 .venv/
 __pycache__/
+.pytest_cache/
 node_modules/
+dist/
+*.log
+*.py[cod]
+.DS_Store

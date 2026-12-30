@@ -1,37 +1,47 @@
 from contextlib import asynccontextmanager
-import json
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Depends, UploadFile, File, Form, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from config import (
-    CORS_ORIGINS,
+    CORS_ORIGINS, SECRET_KEY, MAX_UPLOAD_MB,
     DEFAULT_ADMIN_USERNAME,
     DEFAULT_ADMIN_PASSWORD,
     DEFAULT_DEPARTMENTS,
 )
 from database import init_db, SessionLocal, get_db, User, DocumentRecord, ChatMessage
-from auth import hash_password, verify_password, create_access_token, get_current_user, require_admin
-from rag_engine import (
-    sanitize_department,
-    check_ollama_health,
-    ingest_document,
-    delete_document_vectors,
-    generate_answer,
-    stream_answer,
-)
+from auth import (hash_password, verify_password, create_access_token, get_current_user,
+                  require_admin, invalidate_sessions, validate_password)
+from documents import sanitize_department
+from rag_engine import ingest_document, remove_document, DuplicateDocument, keyword_enabled
+from ollama_client import health as check_ollama_health
+from chat import router as chat_router
+
+
+def dept_key(name):
+    try:
+        return sanitize_department(name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if len(SECRET_KEY.strip()) < 32:
+        raise RuntimeError("Run python setup_admin.py or provide a random SECRET_KEY (32+ characters).")
     init_db()
     db = SessionLocal()
     try:
-        if not db.query(User).filter(User.username == DEFAULT_ADMIN_USERNAME).first():
+        if not db.query(User).filter_by(role="admin").first():
+            if not DEFAULT_ADMIN_PASSWORD or not 2 <= len(DEFAULT_ADMIN_USERNAME) <= 80:
+                raise RuntimeError("Run python setup_admin.py to configure the first administrator.")
             db.add(
                 User(
                     username=DEFAULT_ADMIN_USERNAME,
@@ -48,8 +58,9 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Company Multi-Dept RAG Chatbot", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Company Multi-Dept RAG Chatbot", version="2.0.0", lifespan=lifespan)
 
+app.include_router(chat_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -59,31 +70,40 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, exc):
+    # Do not echo inputs such as passwords in validation responses.
+    errors = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
 # -------------------- Pydantic Schemas --------------------
 
 class LoginRequest(BaseModel):
     username: str
-    password: str
+    password: str = Field(min_length=1, max_length=128)
 
 
-class CreateUserRequest(BaseModel):
+class PasswordInput(BaseModel):
+    @field_validator("password", check_fields=False)
+    @classmethod
+    def valid_password(cls, value):
+        return validate_password(value) if value is not None else None
+
+
+class CreateUserRequest(PasswordInput):
     username: str = Field(..., min_length=2, max_length=80)
-    password: str = Field(..., min_length=4, max_length=128)
-    department: str = Field(..., min_length=2, max_length=80)
+    password: str = Field(..., min_length=10, max_length=72)
+    department: str = Field(..., min_length=1, max_length=80)
     tier: int = Field(1, ge=1, le=3)
     role: str = Field("user", pattern="^(user|admin)$")
 
 
-class UpdateUserRequest(BaseModel):
+class UpdateUserRequest(PasswordInput):
     department: Optional[str] = None
-    tier: Optional[int] = Field(None, ge=1, le=99)
+    tier: Optional[int] = Field(None, ge=1, le=3)
     is_active: Optional[bool] = None
-    password: Optional[str] = Field(None, min_length=4, max_length=128)
-
-
-class ChatRequest(BaseModel):
-    question: str = Field(..., min_length=1)
-    target_department: Optional[str] = None  # Only respected for Admin users
+    password: Optional[str] = Field(None, min_length=10, max_length=72)
 
 
 def serialize_user(user: User) -> dict:
@@ -98,23 +118,18 @@ def serialize_user(user: User) -> dict:
     }
 
 
-def resolve_chat_department(user: User, target_department: Optional[str]) -> str:
-    # CRITICAL SECURITY CHECK: Normal users can NEVER override their assigned department
-    if user.role == "admin":
-        dept = target_department or "finance"
-        return sanitize_department(dept)
-    return sanitize_department(user.department)
-
-
 # -------------------- Health & Meta --------------------
 
 @app.get("/health")
-def health():
-    return {"status": "ok", **check_ollama_health()}
+def health(db: Session = Depends(get_db)):
+    return {"status": "ok", "keyword_search": keyword_enabled(db),
+            "max_upload_mb": MAX_UPLOAD_MB, **check_ollama_health()}
 
 
 @app.get("/departments")
 def list_departments(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    if _user.role != "admin":
+        return {"departments": [_user.department]}
     doc_depts = [row[0] for row in db.query(DocumentRecord.department).distinct().all()]
     user_depts = [row[0] for row in db.query(User.department).distinct().all() if row[0] != "all"]
     merged = sorted(set(DEFAULT_DEPARTMENTS) | set(doc_depts) | set(user_depts))
@@ -131,7 +146,7 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Your account is disabled. Contact Admin.")
     return {
-        "access_token": create_access_token(user),
+        "access_token": create_access_token(db, user),
         "token_type": "bearer",
         "user": serialize_user(user),
     }
@@ -153,10 +168,12 @@ def list_users(db: Session = Depends(get_db), _admin: User = Depends(require_adm
 @app.post("/admin/users")
 def create_user(req: CreateUserRequest, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     username = req.username.strip()
+    if len(username) < 2:
+        raise HTTPException(422, "A username needs at least two characters.")
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=400, detail="Username already exists")
 
-    dept = "all" if req.role == "admin" else sanitize_department(req.department)
+    dept = "all" if req.role == "admin" else dept_key(req.department)
     tier = 99 if req.role == "admin" else req.tier
 
     new_user = User(
@@ -167,6 +184,7 @@ def create_user(req: CreateUserRequest, db: Session = Depends(get_db), _admin: U
         tier=tier,
         is_active=True,
     )
+    invalidate_sessions(db, new_user)
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
@@ -190,7 +208,7 @@ def update_user(
         raise HTTPException(status_code=400, detail="You cannot deactivate your own Admin account")
 
     if req.department is not None and target.role != "admin":
-        target.department = sanitize_department(req.department)
+        target.department = dept_key(req.department)
     if req.tier is not None and target.role != "admin":
         target.tier = min(max(req.tier, 1), 3)
     if req.is_active is not None:
@@ -198,6 +216,7 @@ def update_user(
     if req.password:
         target.password_hash = hash_password(req.password)
 
+    invalidate_sessions(db, target)
     db.commit()
     db.refresh(target)
     return {"message": f"User '{target.username}' updated", "user": serialize_user(target)}
@@ -212,6 +231,8 @@ def delete_user(user_id: int, db: Session = Depends(get_db), admin: User = Depen
         raise HTTPException(status_code=400, detail="You cannot delete your own Admin account")
 
     username = target.username
+    invalidate_sessions(db, target)
+    db.query(ChatMessage).filter_by(username=username).delete()
     db.delete(target)
     db.commit()
     return {"message": f"User '{username}' deleted"}
@@ -227,7 +248,7 @@ def list_documents(
 ):
     query = db.query(DocumentRecord)
     if department:
-        query = query.filter(DocumentRecord.department == sanitize_department(department))
+        query = query.filter(DocumentRecord.department == dept_key(department))
     docs = query.order_by(DocumentRecord.created_at.desc()).all()
     return {
         "documents": [
@@ -247,7 +268,7 @@ def list_documents(
 
 
 @app.post("/admin/upload")
-async def upload_document(
+def upload_document(
     department: str = Form(...),
     min_tier: int = Form(...),
     file: UploadFile = File(...),
@@ -255,183 +276,43 @@ async def upload_document(
     admin: User = Depends(require_admin),
 ):
     if min_tier not in (1, 2, 3):
-        raise HTTPException(status_code=400, detail="min_tier must be 1, 2, or 3")
-
-    file_bytes = await file.read()
-    if not file_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-
+        raise HTTPException(400, "Choose tier 1, 2 or 3.")
+    name = (file.filename or "").replace(chr(92), "/").split("/")[-1].strip()
+    if not name or len(name) > 255 or not name.isprintable() or "." not in name:
+        raise HTTPException(400, "Use a valid filename and extension.")
+    limit = MAX_UPLOAD_MB * 1024 * 1024
+    if file.size and file.size > limit:
+        raise HTTPException(413, f"The upload limit is {MAX_UPLOAD_MB} MB.")
+    data = file.file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, f"The upload limit is {MAX_UPLOAD_MB} MB.")
+    if not data:
+        raise HTTPException(400, "The file is empty.")
+    dept = dept_key(department)
     try:
-        dept_key = sanitize_department(department)
-        doc_id, chunk_count = ingest_document(file.filename, file_bytes, dept_key, min_tier)
+        doc_id, count = ingest_document(db, name, data, dept, min_tier, admin.username)
+    except DuplicateDocument as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(400, str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-
-    record = DocumentRecord(
-        doc_id=doc_id,
-        filename=file.filename,
-        department=dept_key,
-        min_tier=min_tier,
-        chunk_count=chunk_count,
-        uploaded_by=admin.username,
-    )
-    db.add(record)
-    db.commit()
-
-    return {
-        "message": f"'{file.filename}' indexed ({chunk_count} chunks) in {dept_key.upper()} (Tier {min_tier})",
-        "doc_id": doc_id,
-        "chunk_count": chunk_count,
-    }
+        raise HTTPException(503, str(exc)) from exc
+    return {"doc_id": doc_id, "chunk_count": count,
+            "message": f"Indexed {name} in {dept.upper()} · {count} passages."}
 
 
 @app.delete("/admin/documents/{doc_id}")
 def delete_document(doc_id: str, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
-    record = db.query(DocumentRecord).filter(DocumentRecord.doc_id == doc_id).first()
+    record = db.query(DocumentRecord).filter_by(doc_id=doc_id).first()
     if not record:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    delete_document_vectors(record.department, record.doc_id)
-    filename = record.filename
-    db.delete(record)
-    db.commit()
-    return {"message": f"Document '{filename}' removed from {record.department.upper()}"}
+        raise HTTPException(404, "Document not found.")
+    name = record.filename
+    cleaned = remove_document(db, record)
+    return {"message": f"Removed {name}." if cleaned else
+            f"{name} is hidden. Vector cleanup failed. Check server logs.", "cleaned": cleaned}
 
 
-# -------------------- Chat & History --------------------
-
-@app.get("/chat/history")
-def get_chat_history(
-    target_department: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    dept = resolve_chat_department(user, target_department)
-    rows = (
-        db.query(ChatMessage)
-        .filter(ChatMessage.username == user.username, ChatMessage.department == dept)
-        .order_by(ChatMessage.id.asc())
-        .limit(100)
-        .all()
-    )
-    return {
-        "department": dept,
-        "messages": [
-            {
-                "id": r.id,
-                "sender": r.sender,
-                "text": r.content,
-                "sources": json.loads(r.sources_json or "[]"),
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-            }
-            for r in rows
-        ],
-    }
-
-
-@app.delete("/chat/history")
-def clear_chat_history(
-    target_department: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    dept = resolve_chat_department(user, target_department)
-    db.query(ChatMessage).filter(
-        ChatMessage.username == user.username, ChatMessage.department == dept
-    ).delete()
-    db.commit()
-    return {"message": "Chat history cleared"}
-
-
-@app.post("/chat")
-def chat_sync(req: ChatRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    dept = resolve_chat_department(user, req.target_department)
-    recent_rows = (
-        db.query(ChatMessage)
-        .filter(ChatMessage.username == user.username, ChatMessage.department == dept)
-        .order_by(ChatMessage.id.desc())
-        .limit(4)
-        .all()
-    )
-    history = [
-        {"role": "user" if r.sender == "user" else "assistant", "content": r.content}
-        for r in reversed(recent_rows)
-    ]
-
-    try:
-        result = generate_answer(req.question, dept, user.tier, history)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-
-    db.add(ChatMessage(username=user.username, department=dept, sender="user", content=req.question))
-    db.add(
-        ChatMessage(
-            username=user.username,
-            department=dept,
-            sender="assistant",
-            content=result["answer"],
-            sources_json=json.dumps(result["sources"]),
-        )
-    )
-    db.commit()
-    return {"department": dept, **result}
-
-
-@app.post("/chat/stream")
-async def chat_stream(req: ChatRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    dept = resolve_chat_department(user, req.target_department)
-    recent_rows = (
-        db.query(ChatMessage)
-        .filter(ChatMessage.username == user.username, ChatMessage.department == dept)
-        .order_by(ChatMessage.id.desc())
-        .limit(4)
-        .all()
-    )
-    history = [
-        {"role": "user" if r.sender == "user" else "assistant", "content": r.content}
-        for r in reversed(recent_rows)
-    ]
-
-    # Save user question immediately
-    db.add(ChatMessage(username=user.username, department=dept, sender="user", content=req.question))
-    db.commit()
-
-    username = user.username
-    user_tier = user.tier
-    question = req.question
-
-    async def event_generator():
-        collected_tokens: list[str] = []
-        collected_sources: list[str] = []
-        try:
-            async for chunk in stream_answer(question, dept, user_tier, history):
-                if chunk["type"] == "sources":
-                    collected_sources = chunk["sources"]
-                elif chunk["type"] == "token":
-                    collected_tokens.append(chunk["content"])
-                yield json.dumps(chunk) + "\n"
-        except Exception as exc:
-            err_msg = f"Error: {str(exc)}"
-            collected_tokens.append(err_msg)
-            yield json.dumps({"type": "error", "message": err_msg}) + "\n"
-        finally:
-            full_answer = "".join(collected_tokens).strip()
-            if full_answer:
-                save_db = SessionLocal()
-                try:
-                    save_db.add(
-                        ChatMessage(
-                            username=username,
-                            department=dept,
-                            sender="assistant",
-                            content=full_answer,
-                            sources_json=json.dumps(collected_sources),
-                        )
-                    )
-                    save_db.commit()
-                finally:
-                    save_db.close()
-
-    return StreamingResponse(event_generator(), media_type="application/x-ndjson")
+# A production build can be served on the API's own loopback port.
+dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+if (dist / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")

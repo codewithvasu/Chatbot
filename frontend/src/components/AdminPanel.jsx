@@ -1,406 +1,154 @@
 import { useEffect, useState } from "react";
-import api from "../api";
+import api, { problem } from "../api";
+import { Action, Icon, title } from "./Icons";
 
-export default function AdminPanel({ departments, onDepartmentsChanged }) {
-  const [subTab, setSubTab] = useState("documents");
-  const [users, setUsers] = useState([]);
-  const [docs, setDocs] = useState([]);
-  const [filterDept, setFilterDept] = useState("");
-  const [notice, setNotice] = useState({ type: "", text: "" });
-  const [uploading, setUploading] = useState(false);
+function Tier({ value, update, label, disabled }) {
+  return <select name="tier" aria-label={label} disabled={disabled} value={value}
+    onChange={update ? e => update(Number(e.target.value)) : undefined}>
+    {[1, 2, 3].map(n => <option key={n} value={n}>Tier {n}</option>)}
+  </select>;
+}
 
-  // Create User Form
-  const [newUser, setNewUser] = useState({
-    username: "",
-    password: "",
-    department: "finance",
-    customDept: "",
-    tier: 1,
-    role: "user",
-  });
+function Department({ departments, dept }) {
+  const [value, setValue] = useState(dept);
+  return <>
+    <label>Department<select name="department" value={value} onChange={e => setValue(e.target.value)}>
+      {departments.map(d => <option value={d} key={d}>{title(d)}</option>)}
+      <option value="*">+ New department</option>
+    </select></label>
+    {value === "*" && <label>New department<input name="custom" required maxLength="57" placeholder="e.g. Support"/></label>}
+  </>;
+}
 
-  // Upload Document Form
-  const [uploadForm, setUploadForm] = useState({
-    department: "finance",
-    customDept: "",
-    min_tier: 1,
-    file: null,
-  });
-
-  const showNotice = (type, text) => {
-    setNotice({ type, text });
-    setTimeout(() => setNotice({ type: "", text: "" }), 5000);
-  };
-
-  const fetchUsers = async () => {
-    const { data } = await api.get("/admin/users");
-    setUsers(data.users || []);
-  };
-
-  const fetchDocs = async (dept = filterDept) => {
-    const params = dept ? { department: dept } : {};
-    const { data } = await api.get("/admin/documents", { params });
-    setDocs(data.documents || []);
-  };
+export default function AdminPanel({ page, user, departments, dept, refresh, limit }) {
+  const docs = page === "documents";
+  const [list, setList] = useState([]);
+  const [version, setVersion] = useState(0);
+  const [filter, setFilter] = useState("");
+  const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [role, setRole] = useState("user");
+  const [deptFilter, setDeptFilter] = useState("");
+  const [formKey, setFormKey] = useState(0);
 
   useEffect(() => {
-    fetchUsers();
-    fetchDocs();
-  }, []);
+    const ctrl = new AbortController();
+    setLoading(true);
+    api.get("/admin/" + page, {signal: ctrl.signal})
+      .then(({ data }) => setList(data[page]))
+      .catch(err => { if (!ctrl.signal.aborted) setNotice({error: true, text: problem(err)}); })
+      .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
+    return () => ctrl.abort();
+  }, [page, version]);
 
-  const handleCreateUser = async (e) => {
+  async function action(request, reset = false) {
+    if (busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const { data } = await request();
+      setNotice({ text: data.message, error: data.cleaned === false });
+      if (reset) {
+        setFormKey(k => k + 1);
+        setRole("user");
+        setDeptFilter("");
+        setFilter("");
+      }
+      setVersion(v => v + 1);
+      refresh();
+    } catch (err) {
+      setNotice({ error: true, text: problem(err) });
+    } finally { setBusy(false); }
+  }
+
+  function submit(e) {
     e.preventDefault();
-    const dept = newUser.department === "__custom__" ? newUser.customDept.trim() : newUser.department;
-    if (newUser.role !== "admin" && !dept) {
-      showNotice("error", "Please enter a department name.");
-      return;
+    const data = new FormData(e.currentTarget);
+    const department = data.get("department") === "*" ? data.get("custom").trim() : data.get("department");
+    if (role === "user" && !department) return setNotice({error: true, text: "Enter a department name."});
+    if (docs) {
+      if (data.get("file").size > limit * 1024 ** 2) return setNotice({error: true, text: "Maximum file size is " + limit + " MB."});
+      data.set("department", department);
+      data.set("min_tier", data.get("tier"));
+      data.delete("tier");
+      data.delete("custom");
+      action(() => api.post("/admin/upload", data, { timeout: 0 }), true);
+    } else {
+      action(() => api.post("/admin/users", {
+        username: data.get("username"), password: data.get("password"), role,
+        department: role === "admin" ? "all" : department, tier: Number(data.get("tier") || 1)
+      }), true);
     }
-    try {
-      const { data } = await api.post("/admin/users", {
-        username: newUser.username,
-        password: newUser.password,
-        department: newUser.role === "admin" ? "all" : dept,
-        tier: Number(newUser.tier),
-        role: newUser.role,
-      });
-      showNotice("success", data.message);
-      setNewUser({ username: "", password: "", department: "finance", customDept: "", tier: 1, role: "user" });
-      await fetchUsers();
-      onDepartmentsChanged();
-    } catch (err) {
-      showNotice("error", err.response?.data?.detail || "Failed to create user");
-    }
-  };
+  }
 
-  const handleUpdateTier = async (userId, tier) => {
-    try {
-      const { data } = await api.patch(`/admin/users/${userId}`, { tier: Number(tier) });
-      showNotice("success", data.message);
-      fetchUsers();
-    } catch (err) {
-      showNotice("error", err.response?.data?.detail || "Failed to update tier");
-    }
-  };
+  function remove(item) {
+    const message = docs ? "Remove " + item.filename + " from " + title(item.department) + "?" :
+      "Permanently delete " + item.username + " and all their chat history?";
+    if (window.confirm(message)) action(() => api.delete("/admin/" + page + "/" + (item.doc_id || item.id)));
+  }
 
-  const handleToggleActive = async (userObj) => {
-    try {
-      const { data } = await api.patch(`/admin/users/${userObj.id}`, { is_active: !userObj.is_active });
-      showNotice("success", data.message);
-      fetchUsers();
-    } catch (err) {
-      showNotice("error", err.response?.data?.detail || "Failed to update status");
-    }
-  };
+  function change(item, values) {
+    action(() => api.patch("/admin/users/" + item.id, values));
+  }
 
-  const handleDeleteUser = async (userObj) => {
-    if (!window.confirm(`Delete user '${userObj.username}'?`)) return;
-    try {
-      const { data } = await api.delete(`/admin/users/${userObj.id}`);
-      showNotice("success", data.message);
-      fetchUsers();
-    } catch (err) {
-      showNotice("error", err.response?.data?.detail || "Failed to delete user");
-    }
-  };
+  const rows = list.filter(item => (!deptFilter || item.department === deptFilter) &&
+    (item.filename || item.username).toLowerCase().includes(filter.toLowerCase().trim()));
+  const headings = docs ? ["File", "Department", "Min. tier", "Passages", "Added by", "Actions"] :
+    ["Username", "Department", "Access", "Status", "Actions"];
 
-  const handleUpload = async (e) => {
-    e.preventDefault();
-    if (!uploadForm.file) {
-      showNotice("error", "Please choose a PDF, Excel, or CSV file.");
-      return;
-    }
-    const dept = uploadForm.department === "__custom__" ? uploadForm.customDept.trim() : uploadForm.department;
-    if (!dept) {
-      showNotice("error", "Please specify a department name.");
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append("department", dept);
-    formData.append("min_tier", String(uploadForm.min_tier));
-    formData.append("file", uploadForm.file);
-
-    setUploading(true);
-    try {
-      const { data } = await api.post("/admin/upload", formData);
-      showNotice("success", data.message);
-      setUploadForm({ ...uploadForm, file: null });
-      e.target.reset();
-      await fetchDocs();
-      onDepartmentsChanged();
-    } catch (err) {
-      showNotice("error", err.response?.data?.detail || "Upload failed");
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleDeleteDoc = async (doc) => {
-    if (!window.confirm(`Remove '${doc.filename}' from ${doc.department.toUpperCase()}?`)) return;
-    try {
-      const { data } = await api.delete(`/admin/documents/${doc.doc_id}`);
-      showNotice("success", data.message);
-      fetchDocs();
-    } catch (err) {
-      showNotice("error", err.response?.data?.detail || "Delete failed");
-    }
-  };
-
-  return (
-    <div>
-      <div className="admin-tabs">
-        <button
-          className={subTab === "documents" ? "btn-primary" : "btn-secondary"}
-          onClick={() => setSubTab("documents")}
-        >
-          Department Documents ({docs.length})
-        </button>
-        <button
-          className={subTab === "users" ? "btn-primary" : "btn-secondary"}
-          onClick={() => setSubTab("users")}
-        >
-          Users & Tiers ({users.length})
-        </button>
-      </div>
-
-      {notice.text && (
-        <div className={`alert ${notice.type === "error" ? "alert-error" : "alert-success"}`}>
-          {notice.text}
-        </div>
-      )}
-
-      {subTab === "documents" ? (
-        <>
-          <div className="card">
-            <h3>Upload Department Data (PDF / Excel / CSV)</h3>
-            <form className="form-grid" onSubmit={handleUpload}>
-              <select
-                value={uploadForm.department}
-                onChange={(e) => setUploadForm({ ...uploadForm, department: e.target.value })}
-              >
-                {departments.map((d) => (
-                  <option key={d} value={d}>
-                    {d.toUpperCase()}
-                  </option>
-                ))}
-                <option value="__custom__">+ New Department...</option>
-              </select>
-
-              {uploadForm.department === "__custom__" && (
-                <input
-                  type="text"
-                  placeholder="New Dept (e.g. legal)"
-                  value={uploadForm.customDept}
-                  onChange={(e) => setUploadForm({ ...uploadForm, customDept: e.target.value })}
-                  required
-                />
-              )}
-
-              <select
-                value={uploadForm.min_tier}
-                onChange={(e) => setUploadForm({ ...uploadForm, min_tier: Number(e.target.value) })}
-              >
-                <option value={1}>Tier 1 (Staff & above)</option>
-                <option value={2}>Tier 2 (Managers & above)</option>
-                <option value={3}>Tier 3 (Leadership only)</option>
-              </select>
-
-              <input
-                type="file"
-                accept=".pdf,.xlsx,.xls,.csv"
-                onChange={(e) => setUploadForm({ ...uploadForm, file: e.target.files?.[0] || null })}
-                required
-              />
-
-              <button type="submit" className="btn-primary" disabled={uploading}>
-                {uploading ? "Indexing in ChromaDB..." : "Upload & Index"}
-              </button>
-            </form>
-          </div>
-
-          <div className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <h3 style={{ margin: 0 }}>Indexed Documents</h3>
-              <select
-                value={filterDept}
-                onChange={(e) => {
-                  setFilterDept(e.target.value);
-                  fetchDocs(e.target.value);
-                }}
-              >
-                <option value="">All Departments</option>
-                {departments.map((d) => (
-                  <option key={d} value={d}>
-                    {d.toUpperCase()}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>File</th>
-                    <th>Department</th>
-                    <th>Min Tier</th>
-                    <th>Chunks</th>
-                    <th>Uploaded By</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {docs.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} style={{ textAlign: "center", color: "#64748b" }}>
-                        No documents uploaded yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    docs.map((d) => (
-                      <tr key={d.doc_id}>
-                        <td>{d.filename}</td>
-                        <td><span className="badge">{d.department.toUpperCase()}</span></td>
-                        <td>Tier {d.min_tier}</td>
-                        <td>{d.chunk_count}</td>
-                        <td>{d.uploaded_by}</td>
-                        <td>
-                          <button className="btn-danger btn-sm" onClick={() => handleDeleteDoc(d)}>
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="card">
-            <h3>Create User Account & Assign Tier</h3>
-            <form className="form-grid" onSubmit={handleCreateUser}>
-              <input
-                type="text"
-                placeholder="Username"
-                value={newUser.username}
-                onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
-                required
-              />
-              <input
-                type="password"
-                placeholder="Password"
-                value={newUser.password}
-                onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                required
-              />
-              <select
-                value={newUser.role}
-                onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
-              >
-                <option value="user">Role: Employee (User)</option>
-                <option value="admin">Role: Admin (Full Access)</option>
-              </select>
-
-              {newUser.role !== "admin" && (
-                <>
-                  <select
-                    value={newUser.department}
-                    onChange={(e) => setNewUser({ ...newUser, department: e.target.value })}
-                  >
-                    {departments.map((d) => (
-                      <option key={d} value={d}>
-                        Dept: {d.toUpperCase()}
-                      </option>
-                    ))}
-                    <option value="__custom__">+ New Department...</option>
-                  </select>
-
-                  {newUser.department === "__custom__" && (
-                    <input
-                      type="text"
-                      placeholder="New Dept name"
-                      value={newUser.customDept}
-                      onChange={(e) => setNewUser({ ...newUser, customDept: e.target.value })}
-                      required
-                    />
-                  )}
-
-                  <select
-                    value={newUser.tier}
-                    onChange={(e) => setNewUser({ ...newUser, tier: Number(e.target.value) })}
-                  >
-                    <option value={1}>Tier 1 (Staff)</option>
-                    <option value={2}>Tier 2 (Manager)</option>
-                    <option value={3}>Tier 3 (Leadership)</option>
-                  </select>
-                </>
-              )}
-
-              <button type="submit" className="btn-primary">
-                Create User
-              </button>
-            </form>
-          </div>
-
-          <div className="card">
-            <h3>Company Users</h3>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Username</th>
-                    <th>Role</th>
-                    <th>Department</th>
-                    <th>Tier</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.id}>
-                      <td><strong>{u.username}</strong></td>
-                      <td>{u.role.toUpperCase()}</td>
-                      <td>{u.department.toUpperCase()}</td>
-                      <td>
-                        {u.role === "admin" ? (
-                          "ALL (99)"
-                        ) : (
-                          <select
-                            value={u.tier}
-                            onChange={(e) => handleUpdateTier(u.id, e.target.value)}
-                            style={{ padding: "4px 8px", fontSize: 12 }}
-                          >
-                            <option value={1}>Tier 1</option>
-                            <option value={2}>Tier 2</option>
-                            <option value={3}>Tier 3</option>
-                          </select>
-                        )}
-                      </td>
-                      <td>{u.is_active ? "Active" : "Disabled"}</td>
-                      <td className="actions-cell">
-                        {u.role !== "admin" && (
-                          <>
-                            <button className="btn-secondary btn-sm" onClick={() => handleToggleActive(u)}>
-                              {u.is_active ? "Disable" : "Enable"}
-                            </button>
-                            <button className="btn-danger btn-sm" onClick={() => handleDeleteUser(u)}>
-                              Delete
-                            </button>
-                          </>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      )}
+  return <section className="admin"><div className="admin-body">
+    <div className="card">
+      <h2>{docs ? "Add a document" : "Create an account"}</h2>
+      <p>{docs ? "PDF, Excel, CSV, TXT or Markdown · Up to " + limit + " MB. Indexing requires the embedding model." :
+        "Employees can read documents at their tier and below. Administrators can access all departments."}</p>
+      <form onSubmit={submit} key={formKey}>
+        <fieldset className="grid" disabled={busy}>
+          {docs ? <label className="wide">Choose a file<input type="file" name="file" required accept=".pdf,.xlsx,.xls,.csv,.txt,.md"/></label> : <>
+            <label>Username<input name="username" minLength={2} maxLength={80} required autoComplete="off"/></label>
+            <label>Password<input name="password" type="password" minLength={10} maxLength={72} required autoComplete="new-password" placeholder="10+ characters"/></label>
+            <label>Role<select value={role} onChange={e => setRole(e.target.value)}>
+              <option value="user">Employee</option><option value="admin">Administrator</option>
+            </select></label>
+          </>}
+          {role !== "admin" && <>
+            <Department departments={departments} dept={dept}/>
+            <label>{docs ? "Minimum tier" : "Access tier"}<Tier label="Tier"/></label>
+          </>}
+          <button className="primary"><Icon name="plus"/>{busy ? "Working…" : docs ? "Upload & index" : "Create user"}</button>
+        </fieldset>
+      </form>
     </div>
-  );
+    {notice && <div className={notice.error ? "alert" : "alert success"} role="status">
+      {notice.text}<Action icon="close" label="Dismiss" onClick={() => setNotice(null)}/></div>}
+    <div className="card">
+      <div className="listhead">
+        <h2>{docs ? "Indexed documents" : "Accounts"} <small>{rows.length}</small></h2>
+        <input type="search" aria-label="Search by name" value={filter} placeholder={docs ? "Find a file" : "Find a person"} onChange={e => setFilter(e.target.value)}/>
+        <select aria-label="Filter by department" value={deptFilter} onChange={e => setDeptFilter(e.target.value)}>
+          <option value="">All departments</option>
+          {departments.map(d => <option value={d} key={d}>{title(d)}</option>)}
+        </select>
+        <Action icon="retry" label="Refresh" disabled={busy} onClick={() => setVersion(v => v + 1)}/>
+      </div>
+      <div className="table-wrap"><table>
+        <thead><tr>{headings.map(h => <th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{rows.map(item => <tr key={item.id}>
+          <td><strong>{item.filename || item.username}</strong></td>
+          <td>{title(item.department)}</td>
+          {docs ? <><td>Tier {item.min_tier}</td><td>{item.chunk_count}</td><td>{item.uploaded_by}</td></> :
+            <><td>{item.role === "admin" ? "Admin" :
+              <Tier value={item.tier} label={"Tier for " + item.username} disabled={busy}
+                update={tier => change(item, {tier})}/>}</td>
+            <td><span className={item.is_active ? "active" : "disabled"}>{item.is_active ? "Active" : "Disabled"}</span></td></>}
+          <td><div className="actions">{!docs && item.id !== user.id &&
+            <button className="link" disabled={busy} onClick={() => change(item, { is_active: !item.is_active })}>
+              {item.is_active ? "Disable" : "Enable"}</button>}
+            {docs || item.id !== user.id ? <Action label={"Delete " + (item.filename || item.username)} icon="trash" disabled={busy} onClick={() => remove(item)}/> : "You"}
+          </div></td>
+        </tr>)}</tbody>
+      </table></div>
+      {!rows.length && <p className="no-rows">{loading ? "Loading…" : "No matching records."}</p>}
+    </div>
+  </div></section>;
 }

@@ -1,26 +1,35 @@
 import os
+from pathlib import Path
+
 from dotenv import load_dotenv
 
-load_dotenv()
+BASE = Path(__file__).resolve().parent
+load_dotenv(BASE / ".env")
 
-SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-change-this-secret-key-987654321")
+
+def positive(key, default):
+    value = int(os.getenv(key, str(default)))
+    if value <= 0:
+        raise ValueError(f"{key} must be a positive integer.")
+    return value
+
+
+SECRET_KEY = os.getenv("SECRET_KEY", "")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("ACCESS_TOKEN_EXPIRE_HOURS", "12"))
-
-DEFAULT_ADMIN_USERNAME = os.getenv("DEFAULT_ADMIN_USERNAME", "admin")
-DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "Admin@123")
-
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
+ACCESS_TOKEN_EXPIRE_HOURS = positive("ACCESS_TOKEN_EXPIRE_HOURS", 12)
+DEFAULT_ADMIN_USERNAME = os.getenv("DEFAULT_ADMIN_USERNAME", "admin").strip()
+DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
-CHAT_MODEL = os.getenv("CHAT_MODEL", "llama3.1:8b")
-
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./company.db")
-CHROMA_PATH = os.getenv("CHROMA_PATH", "./chroma_data")
-
+CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen2.5:3b")
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{(BASE / 'company.db').as_posix()}")
+CHROMA_PATH = os.getenv("CHROMA_PATH", str(BASE / "chroma_data"))
+MAX_UPLOAD_MB = positive("MAX_UPLOAD_MB", 12)
+MAX_CHUNKS = positive("MAX_CHUNKS", 1500)
+TOP_K = min(positive("TOP_K", 5), 10)
 CORS_ORIGINS = [
     origin.strip()
     for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
     if origin.strip()
 ]
-
 DEFAULT_DEPARTMENTS = ["finance", "pm", "hr", "it", "sales", "operations"]

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Text, DateTime
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Text, DateTime, UniqueConstraint, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 from config import DATABASE_URL
 
@@ -51,8 +51,29 @@ class ChatMessage(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
 
+class AccountVersion(Base):
+    __tablename__ = "account_versions"
+    username = Column(String(100), primary_key=True)
+    stamp = Column(String(32), nullable=False)
+
+
+class DocumentIndex(Base):
+    __tablename__ = "document_indexes"
+    __table_args__ = (UniqueConstraint("department", "digest"),)
+    doc_id = Column(String(64), primary_key=True)
+    department = Column(String(100), nullable=False)
+    digest = Column(String(64), nullable=False)
+    model = Column(String(255), nullable=False)
+
+
 def init_db():
     Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "sqlite":
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS passage_search USING fts5("
+                "chunk_id UNINDEXED, doc_id UNINDEXED, location UNINDEXED, body)"
+            ))
 
 
 def get_db():
