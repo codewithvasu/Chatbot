@@ -33,11 +33,28 @@ test("both admin views render their distinct actions", () => {
   assert.match(render("AdminPanel", {...base, page: "users"}), /Create user/);
   assert.match(render("AdminPanel", {...base, page: "documents"}), /Upload &amp; index/);
 });
-test("passage text is escaped and citation has a control", () => {
-  const html = render("Answer", {message: {
+test("admin passages start collapsed with an available citation control", () => {
+  const html = render("Answer", {admin: true, message: {
     text: "See [1]", mode: "search",
     evidence: [{number: 1, filename: "demo.md", location: "Section 1", excerpt: "<b>Sample</b>"}]
   }});
   assert.match(html, /Show passage 1/);
-  assert.match(html, /&lt;b&gt;Sample&lt;\/b&gt;/);
+  assert.match(html, /aria-expanded="false"/);
+  assert.doesNotMatch(html, /Sample/);
+});
+
+test("admin metrics distinguish files and access counts", () => {
+  const base = { dept: "finance", departments: ["finance"], user: { id: 1 }, limit: 12 };
+  assert.match(render("AdminPanel", {...base, page: "users"}), /Administrators/);
+  assert.match(render("AdminPanel", {...base, page: "documents"}), /Indexed passages/);
+});
+
+test("employee sees only answer and filename even with old evidence data", () => {
+  for (const mode of ["answer", "search", "fallback"]) {
+    const html = render("Answer", {admin: false, message: {text: "Desk B14 [1]", mode,
+      sources: ["demo.md"], evidence: [{number:1,filename:"demo.md",location:"Section 1",excerpt:"Private passage"}]}});
+    assert.match(html, /Desk B14/);
+    assert.match(html, /demo.md/);
+    assert.doesNotMatch(html, /Private passage|Section 1|Show passage|Matching passages|Retrieved passages|\[1\]/);
+  }
 });

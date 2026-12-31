@@ -1,0 +1,7 @@
+SKU,Location,Quantity,Reorder threshold
+BOX401,Noida,180,90
+BAG402,Pune,72,80
+KIT403,Delhi,320,100
+PAD404,Noida,215,100
+TUB405,Surat,60,40
+PEN406,Pune,38,50

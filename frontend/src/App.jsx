@@ -14,6 +14,11 @@ export default function App() {
   const [dept, setDept] = useState("finance");
   const [status, setStatus] = useState({});
   const [revision, setRevision] = useState(0);
+  const [dark, setDark] = useState(() => localStorage.getItem("appearance") === "dark");
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.setItem("appearance", dark ? "dark" : "light");
+  }, [dark]);
   const [menu, setMenu] = useState(false);
   const admin = user?.role === "admin";
 
@@ -85,6 +90,7 @@ export default function App() {
         </button>)}</nav>
       <div className="flexfill"/>
       <div className="model">
+        {status.database && <div className="db-status"><Icon name="database" size={15}/>MySQL connected</div>}
         <strong><i className={status.ready ? "dot ready" : "dot"}/>{health}</strong>
         <span>{status.missing_models?.length ? status.missing_models.join(", ") : status.chat_model}</span>
         {!status.ready && <button onClick={() => setRevision(v => v + 1)}>Check again</button>}
@@ -98,6 +104,8 @@ export default function App() {
       <header><div className="mobile"><Action icon="menu" label="Open navigation" onClick={() => setMenu(true)}/></div>
         <h1>{nav.find(n => n[0] === page)?.[2]}</h1>
         <div className="flexfill"/>
+        <Action label={dark ? "Use light mode" : "Use dark mode"} icon={dark ? "sun" : "moon"}
+          onClick={() => setDark(v => !v)}/>
         {page === "chat" && <div className="department">
           <Icon name="book"/>{admin ? <select aria-label="Department" value={dept} onChange={e => setDept(e.target.value)}>
             {depts.map(d => <option key={d} value={d}>{title(d)}</option>)}</select> : title(dept)}

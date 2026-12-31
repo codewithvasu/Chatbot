@@ -1,98 +1,104 @@
-# Company AI
+# Focused replies and role-based sources
 
-A local, department-aware document assistant built with React, FastAPI, SQLite, ChromaDB and Ollama. **Ask AI** generates an answer from retrieved passages. **Search** shows keyword matches directly, even if Ollama is stopped. Both modes enforce the same document permissions.
+## Apply to the MySQL v3 project
+Stop the server and back up the project and data. Extract the update (the archive with only changed files) into the existing project folder containing run.py. Merge any custom edits first. Replace matching code and built frontend files. Keep backend/.env, .venv, MySQL and chroma_data unchanged. Start with python run.py and refresh the browser with Ctrl+F5. No database migration or re-upload is required. For a full fresh installation see README.md.
 
-## Start on Windows
+- Employees see the answer and source filenames. Search and offline fallback show matching filenames only. The server filters passage metadata from chat, streaming and history. The UI omits it from copy and export.
+- Admins can expand retrieved passages by clicking their source rows. Even keyword results start collapsed.
+- New Markdown, plain text and PDF indexing respects paragraph breaks. The prompt also focuses older mixed-topic blocks at question time. Source labels are shown separately from the text sent to Ollama.
+- Test the IT example with “Where is the laptop repair desk in Noida?” Expect B14, second floor. Admins can inspect the source. Employees should see the filename only below the reply.
+- Existing answers are not rewritten. Previously saved history and exported files can still contain source material. The model uses authorized source text internally and may quote facts in generated answers. Review permissions separately.
 
-Use Python 3.10+ with SQLite FTS5. The tested environment used Python 3.13.5. Install and open Ollama. In PowerShell, from the extracted folder containing `run.py`, run the following commands.
+# Company AI • MySQL edition
+
+Run a department-aware chatbot locally with MySQL, FastAPI, ChromaDB, Ollama and React. The built frontend is included. See CHANGES.md for the differences from the SQLite edition.
+
+## Quick start on Windows
+
+1. Extract this entire ZIP into a new folder. Start MySQL Server 8.0 or later and the Ollama desktop app. The app requires Python 3.10+ and a working MySQL server, even when using keyword-only search. Workbench is optional.
+2. Open PowerShell in the folder containing run.py. Check which models are present.
 
 ```powershell
 ollama list
+```
+
+If missing, download the two models.
+
+```powershell
 ollama pull nomic-embed-text
 ollama pull qwen2.5:3b
-python run.py
 ```
 
-Skip either pull if the model is already in the list. If Ollama is installed but stopped, start its desktop app or run `ollama serve` in a separate terminal. The first launch downloads Python dependencies, creates `backend/.venv`, generates a random local signing key and prompts for the initial admin password. Enter it twice. Hidden password input is normal. Use at least 10 characters and at most 72 UTF-8 bytes.
+3. For a demo with nine fictional files, run the following.
 
-Open [Company AI](http://127.0.0.1:8000) and sign in as **admin** with that password. Stop the server with Ctrl+C. Start it again with `python run.py`. Node.js is optional for this ZIP because the React build is included. The launcher binds to loopback. To use a different port, set `$env:PORT="8010"` before starting.
+```powershell
+python run.py --seed
+```
 
-## A five-minute demo
+For an empty installation, use `python run.py`. To import an existing enhanced v2 installation, follow the migration section **before the first launch**.
 
-1. Open **Documents**. Upload `examples/travel-policy.csv` to Finance at tier 1.
-2. Open **Assistant**, select Finance and ask “What is the hotel cap for Noida?” The example has INR 5,200 per night. Expand the citation to see the original rows.
-3. Switch to **Search**, type “Mumbai” and open the passage. This works without a running model once the file has been indexed.
-4. Upload `examples/time-off.md` to HR at tier 2. Create a tier 1 HR employee in **People & access**. Sign in as that employee in a separate session. The HR file should be hidden. Raise their tier to 2 and sign in again to make it visible.
-5. Try “Kitne unused leave days carry over ho sakte hain?” in HR. The fictional example says four. Use the file selector to limit retrieval to one document.
+4. The launcher creates backend/.venv and installs packages on first use. The install requires access to a package repository. Enter the local MySQL port (default 3306), the MySQL administrator name (default root) and the MySQL password in the local terminal. Password input is hidden. You never need to send either password to anyone.
+5. The setup script provisions a fresh company_ai database and a randomly named, schema-scoped local MySQL account. It stores only the generated application connection in backend/.env. Choose a separate password for your chatbot administrator when prompted. Use at least 10 characters and at most 72 UTF-8 bytes. Setup creates a random signing key.
+6. Wait for the server to start, open [Company AI](http://127.0.0.1:8000) and sign in as **admin** with the chatbot password. Set the department to Finance. Ask “What is the Noida hotel cap per night?” The demo says INR 5,200. Admins can expand the source row.
+7. Stop with Ctrl+C. Use `python run.py` for subsequent starts. The demo loader is optional and skips duplicate content. Running it again also restores any sample file you previously removed.
 
-All examples are fictional. Tables are retrieved as passages. Verify totals, calculations and policy interpretations against the original records.
+## What to test
 
-## Configuration
+- See examples/TESTING.md for the walkthrough and examples/checks.csv for nine questions, keywords and expected values. These files are the answer key. Do not index them.
+- In the assistant, try **Ask AI**, then **Search**. Use the selector to restrict results to one document. In Search mode, the sample buttons insert keywords instead of questions. Selecting a prompt fills the composer for review.
+- New uploads and initial sample indexing require the embedding model. Search works after indexing even if the models are offline. AI answers need both models.
+- In **People & access** create tier 1, 2 and 3 Finance users to test the permissions. No demo logins or default passwords are distributed. The demo documents are accessible to authorized employees, so use a separate demo environment.
 
-Run backend commands from the backend directory. On a new installation the setup script creates `.env` from `.env.example`. Existing environment variables take priority. Keep the signing key and the data files private.
+## Bringing your existing enhanced v2 data over
 
-| Setting | Default | Purpose |
+This is optional. The download includes no private records. The importer supports the enhanced v2 schema, with company.db and chroma_data in the old backend folder. It checks that all destination application tables are empty. For v1, use a fresh installation and re-upload source files instead.
+
+1. Stop the old server and back up its complete backend folder. Use the same embedding model as before. Work with a backup, never a running database.
+2. In a fresh copy of this project, before any regular startup, run the following, replacing the sample path with your backup folder.
+
+```powershell
+python run.py --migrate-from "C:\backup\company-rag-chatbot\backend"
+```
+
+3. The script reads SQLite in read-only mode, imports users, password hashes, documents, fingerprints, chat and searchable passages into MySQL, and copies the Chroma folder to a fresh destination. It skips old session versions. Sign in again with the existing account. Check the document counts and known questions before relying on the new copy.
+4. Keep your backup. The filesystem copy and MySQL commit cannot form one atomic transaction. If migration fails, inspect the destination before retrying. Use a fresh empty target and a new Chroma directory. No source cleanup is performed.
+
+## Use an existing MySQL application login
+
+If your MySQL administrator creates the schema and user for you, copy backend/.env.example to backend/.env and set DATABASE_URL before first launch. Use a dedicated empty schema and a database-scoped application account. Permissions used are SELECT, INSERT, UPDATE, DELETE, CREATE, INDEX and REFERENCES. Do not put the root account in this file.
+
+```dotenv
+DATABASE_URL=mysql+pymysql://company_user:URL_ENCODED_PASSWORD@127.0.0.1:3306/company_ai
+```
+
+URL-encode special password characters. Keep .env private. The default setup refuses to replace an existing company_ai database. If provisioning was interrupted, MySQL may have retained the database or account because DDL auto-commits. Configure an appropriate login for that empty database or use a different empty schema. No setup command drops a database.
+
+## Configuration and development
+
+| Setting | Default | What it controls |
 | --- | --- | --- |
-| CHAT_MODEL | qwen2.5:3b | Change to llama3.1:8b to use the original generation model. Restart after edits. |
-| EMBED_MODEL | nomic-embed-text | Keep fixed for an existing index. Changing it requires reindexing. |
-| OLLAMA_URL | http://127.0.0.1:11434 | Local model service. Keep this local for internal data. |
-| TOP_K | 5 | Maximum passages per answer, capped at 10. |
-| MAX_UPLOAD_MB / MAX_CHUNKS | 12 / 1500 | File size and passage limits for each upload. |
-| ACCESS_TOKEN_EXPIRE_HOURS | 12 | Sign-in lifetime. Changes to an account invalidate its existing tokens. |
-| DEFAULT_ADMIN_USERNAME | admin | Used only when no administrator exists. |
-| DATABASE_URL / CHROMA_PATH | SQLite company.db / chroma_data | Local storage relative to the backend directory. |
+| DB_POOL_SIZE / DB_MAX_OVERFLOW | 5 / 5 | Steady and additional pooled connections per process |
+| OLLAMA_URL | http://127.0.0.1:11434 | Local model server |
+| CHAT_MODEL | qwen2.5:3b | Generation model. llama3.1:8b is also configurable. |
+| EMBED_MODEL | nomic-embed-text | Do not change for an existing vector index. |
+| CHROMA_PATH | ./chroma_data | Persistent vector files relative to backend |
+| TOP_K | 5 | Maximum retrieved passages, capped at 10 |
+| MAX_UPLOAD_MB / MAX_CHUNKS | 12 / 1500 | Size and passage limits per upload |
+| ACCESS_TOKEN_EXPIRE_HOURS | 12 | Session lifetime |
 
-For unattended initial setup, supply a strong random `SECRET_KEY` of at least 32 characters and a temporary `DEFAULT_ADMIN_PASSWORD` through the process environment. Remove the bootstrap password after initial provisioning. Changing that variable later does not reset an existing password.
+The launcher serves the React build and API on loopback. Set PORT before running to change the default 8000. API documentation is available at [Swagger](http://127.0.0.1:8000/docs). Use one API process per local Chroma folder. For development, run `npm ci`, `npm test` and `npm run dev` in frontend. After edits run `npm run build` and restart the backend. The development frontend defaults to port 5173 and uses VITE_API_URL when set.
 
-## Upgrade safely
-
-The ZIP starts with empty storage. It contains no accounts, existing chat records, credentials, uploaded data or model weights. Keep the old folder intact. Back up the database and Chroma directory together while the old server is stopped.
-
-For the cleanest upgrade, create fresh accounts and re-upload the original documents under the right departments and tiers. The new keyword index, duplicate detection and precise locations are built at upload time. If evaluating existing storage, work on a separate copy of both stores with the same embedding model, a fresh signing key and a compatible Chroma version. Do not run two servers against one Chroma directory. The server creates extra SQL tables but does not backfill old files. Old vectors may be available to semantic search only, with limited location information. Old employee answers with filename-only references are hidden because access cannot be checked by document ID. Existing passwords remain unchanged when an old database is used. Review the administrator password and rotate previously shared secrets before use.
-
-## Development
-
-The backend uses the original root-level API routes. For separate development servers, run the following commands in two terminals.
-
-```powershell
-cd backend
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe setup_admin.py
-.\.venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
-```
-
-```powershell
-cd frontend
-npm ci
-npm run dev
-```
-
-Open [Vite](http://127.0.0.1:5173) or [API documentation](http://127.0.0.1:8000/docs). For a customized API endpoint set `VITE_API_URL` before building. After a frontend edit, use `npm run build` inside frontend and restart the backend to update the bundled app. Do not edit minified files.
-
-### Tests
-
-From the backend folder after setup, run the following. The first command uses deterministic model outputs and isolated SQLite and Chroma stores. The second runs a real model check with synthetic data and temporary storage.
+Use a fresh disposable MySQL database for each backend test run. Its name must start with company_ai_test_ and it must contain no tables. The suite leaves that test schema populated for inspection. Define TEST_DATABASE_URL in the terminal with the same connection format as DATABASE_URL, targeting the test schema. From backend run the following.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe smoke_test.py
 ```
 
-In the frontend folder, use `npm ci`, `npm test` and `npm run build`. The UI tests render components to static markup and exercise streaming. They do not drive a browser.
+For a live model test, point TEST_DATABASE_URL to a **second** empty test schema, start Ollama and run `.\.venv\Scripts\python.exe smoke_test.py`. No real company data is required.
 
-### API changes
+## Limitations
 
-- `GET /documents?target_department=finance` lists accessible file IDs and names.
-- `POST /chat` and `POST /chat/stream` accept `question`, optional `target_department` (admins only), optional `document_id` and `mode` (`answer` or `search`). The original `sources` list remains. Each entry in `evidence` includes a reference number, document ID, filename, location and passage.
-- The stream emits newline-delimited JSON. A successful turn has a sources event, text tokens and a final done event after persistence. Handle error events or an incomplete stream as failures.
-- `GET /chat/history` returns the latest page in chronological order. Use `before=next_before` to fetch earlier messages until the cursor is null.
-- `GET /health` reports model availability, keyword capability and upload size. `GET /auth/me` returns the current user. Authenticated routes use bearer tokens.
-
-### Troubleshooting and limitations
-
-- **Ollama offline**. Check `ollama list` and the configured host. Use **Check again** after starting the service. **Search** works on newly indexed SQLite documents. Uploading still needs the embedding model.
-- **Missing reader**. Install the complete requirements in the environment running the API. Old Excel files require xlrd. CSV, text and Markdown must be UTF-8. CSV uses comma delimiters and a header row. Sheet formulas need saved results. Scanned PDFs require separate OCR.
-- **Model answers**. Open the passages to verify support. A retrieved passage or a generated citation does not prove the claim is true. Complex calculations across many spreadsheet rows need separate validation. Page, row and section references apply to the indexed copy.
-- **Data retention**. Answers and passages are stored locally in chat history. Removing a document hides affected answers and removes its search entries. Existing chat rows and copies already exported can still contain data. Clearing a chat deletes that user's department history. Deleting an account also deletes its history. Treat exported files as sensitive.
-- **Deployment**. This project targets a local workstation. Before network deployment, review authentication, rate limits, TLS, role assignments, upload isolation, retention, backups and monitoring. Use a single process with the embedded storage setup.
+- MySQL manages application data and keyword search. ChromaDB remains the separate vector store and can maintain its own internal SQLite files. Do not remove them.
+- Pooling and indexes address database work. Model generation, embedding and disk speed can dominate total latency. Benchmark with your workload before drawing performance conclusions.
+- MySQL tokenization, stop words and ranking differ from SQLite FTS5. For a single short word missed by full-text search, the app uses a department-scoped whole-word fallback.
+- Keep the service local until deployment controls, backups and access policies have been reviewed. Scanned PDFs need OCR. Treat exported chats and vector files as sensitive.

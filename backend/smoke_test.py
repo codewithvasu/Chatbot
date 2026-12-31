@@ -1,5 +1,6 @@
-"""Opt-in end-to-end check against a running Ollama. Uses temporary storage only."""
+"""Opt-in end-to-end check against a running Ollama. Requires a dedicated empty test schema."""
 import os
+from test_database import empty_test_database
 import secrets
 import tempfile
 from pathlib import Path
@@ -10,7 +11,7 @@ def main():
     password = secrets.token_urlsafe(16)
     os.environ.update(SECRET_KEY=secrets.token_urlsafe(48), DEFAULT_ADMIN_USERNAME="smoke",
                       DEFAULT_ADMIN_PASSWORD=password, CHROMA_PATH=str(root / "vectors"),
-                      DATABASE_URL=f"sqlite:///{root.as_posix()}/test.db")
+                      DATABASE_URL=empty_test_database())
 
     from fastapi.testclient import TestClient
     from main import app

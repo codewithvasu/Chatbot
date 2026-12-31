@@ -1,0 +1,10 @@
+filename,department,tier,keyword,question,answer
+travel-policy.csv,finance,1,Noida,What is the Noida hotel cap per night?,5200
+expense-approvals.csv,finance,2,EXP1042,What is the status of expense EXP1042?,Pending receipt
+annual-budget.csv,finance,3,Meridian,What is the Meridian project budget in INR?,4800000
+time-off.md,hr,1,carry,How many annual leave days can I carry over?,four
+hiring-plan.csv,hr,2,REQ302,Which office is hiring for REQ302?,Pune
+service-desk.md,it,1,repair,Where is the laptop repair desk in Noida?,B14
+release-calendar.csv,pm,1,Atlas,When will Atlas release the partner dashboard?,2027-03-18
+sales-pipeline.csv,sales,2,OPP802,What is the current stage of OPP802?,Negotiation
+warehouse.csv,operations,1,BAG402,How many units of BAG402 are in Pune?,72

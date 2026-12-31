@@ -1,0 +1,9 @@
+Expense ID,Team,Amount INR,Reviewer,Status
+EXP1041,Sales,18500,Finance lead,Approved
+EXP1042,Design,32400,Controller,Pending receipt
+EXP1043,Support,12600,Finance lead,Approved
+EXP1044,Engineering,81200,Controller,Pending review
+EXP1045,Operations,29500,Finance lead,Approved
+EXP1046,Marketing,18400,Finance lead,Rejected
+EXP1047,Product,13000,Finance lead,Approved
+EXP1048,Research,96500,Controller,Pending review

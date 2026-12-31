@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 
 from config import (
     CORS_ORIGINS, SECRET_KEY, MAX_UPLOAD_MB,
@@ -20,7 +21,7 @@ from database import init_db, SessionLocal, get_db, User, DocumentRecord, ChatMe
 from auth import (hash_password, verify_password, create_access_token, get_current_user,
                   require_admin, invalidate_sessions, validate_password)
 from documents import sanitize_department
-from rag_engine import ingest_document, remove_document, DuplicateDocument, keyword_enabled
+from rag_engine import ingest_document, remove_document, DuplicateDocument
 from ollama_client import health as check_ollama_health
 from chat import router as chat_router
 
@@ -58,7 +59,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Company Multi-Dept RAG Chatbot", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="Company Multi-Dept RAG Chatbot", version="3.0.0", lifespan=lifespan)
 
 app.include_router(chat_router)
 app.add_middleware(
@@ -122,7 +123,9 @@ def serialize_user(user: User) -> dict:
 
 @app.get("/health")
 def health(db: Session = Depends(get_db)):
-    return {"status": "ok", "keyword_search": keyword_enabled(db),
+    db.execute(text("SELECT 1"))
+    db.rollback()
+    return {"status": "ok", "database": "MySQL", "keyword_search": True,
             "max_upload_mb": MAX_UPLOAD_MB, **check_ollama_health()}
 
 

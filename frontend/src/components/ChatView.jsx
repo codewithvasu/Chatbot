@@ -3,10 +3,11 @@ import api, { problem, streamChat } from "../api";
 import Answer from "./Answer";
 import { Action, Icon, title } from "./Icons";
 
-function exportChat(rows, dept) {
+function exportChat(rows, dept, admin) {
   const contents = rows.map(m => [
     (m.sender === "user" ? "You" : "Company AI") + "\n" + m.text,
-    ...(m.evidence || []).map(r => "[" + r.number + "] " + r.filename + " · " + r.location + "\n" + r.excerpt)
+    ...(admin ? [] : m.sources || []),
+    ...(admin ? m.evidence || [] : []).map(r => "[" + r.number + "] " + r.filename + " · " + r.location + "\n" + r.excerpt)
   ].join("\n")).join("\n\n");
   const url = URL.createObjectURL(new Blob([contents], { type: "text/plain;charset=utf-8" }));
   const link = document.createElement("a");
@@ -129,9 +130,12 @@ export default function ChatView({ dept, admin, status, manage }) {
     setQuestion(q);
     input.current?.focus();
   }
-  const examples = mode === "search" ? ["Travel allowance", "Approval deadline", "Reimbursement"] :
+  const samplePrompts = (selected ? [selected] : docs)
+    .map(d => mode === "search" ? d.keyword : d.question).filter(Boolean);
+  const generic = mode === "search" ? ["Travel allowance", "Approval deadline", "Reimbursement"] :
     ["Summarize the main points.", "Which dates and deadlines are mentioned?", "What needs approval?"];
 
+  const examples = [...new Set([...samplePrompts, ...generic])].slice(0, 3);
   return <section className="chat">
     <div className="tools">
       <div className="scope"><Icon name="files" size={17}/>
@@ -141,7 +145,7 @@ export default function ChatView({ dept, admin, status, manage }) {
         </select>
       </div>
       <div className="flexfill"/>
-      <Action icon="download" label="Export loaded messages and excerpts" disabled={!!busy || !rows.length} onClick={() => exportChat(rows, dept)}/>
+      <Action icon="download" label={admin ? "Export loaded messages and excerpts" : "Export messages and filenames"} disabled={!!busy || !rows.length} onClick={() => exportChat(rows, dept, admin)}/>
       <Action icon="trash" label="Clear department chat" disabled={!!busy || (!rows.length && !before)} onClick={clear}/>
     </div>
     <div className="conversation" aria-label="Chat history" role="log" aria-busy={!!busy} ref={pane} onScroll={e => {
@@ -154,21 +158,25 @@ export default function ChatView({ dept, admin, status, manage }) {
           !rows.length && busy !== "failed" && <div className="empty">
             <div className="hero-icon"><Icon name={mode === "answer" ? "spark" : "search"} size={32}/></div>
             <div className="overline">{title(dept)} assistant</div>
-            <h2>{!docs.length ? "No documents yet" : mode === "answer" ? "What would you like to know?" : "Find the right passage"}</h2>
+            <h2>{!docs.length ? "No documents yet" : mode === "answer" ? "What would you like to know?" : admin ? "Find the right passage" : "Find a document"}</h2>
             <p>{!docs.length ? (admin ? "Add a document to start asking questions." : "Ask your administrator to share documents with your department and tier.") :
               selected ? "Searching " + selected.filename : mode === "search" ?
-              "Search indexed text by keyword. No AI generation needed." :
-              "Ask in English, Hindi or Hinglish. Open a passage to check the answer."}</p>
+              (admin ? "Search indexed text by keyword." : "Search for files by keyword.") :
+              (admin ? "Ask in English, Hindi or Hinglish. Open a passage to check the answer." : "Ask in English, Hindi or Hinglish.")}</p>
             {!docs.length && admin && <button className="primary" onClick={manage}><Icon name="plus"/>Add a document</button>}
             {!!docs.length && <div className="suggestions">{examples.map(q =>
               <button key={q} onClick={() => suggest(q)}>{q}<Icon name="arrow" size={16}/></button>)}</div>}
           </div>}
         {rows.map((m, i) => m.sender === "user" ?
           <div className="question" key={m.id || "q" + i}>{m.text}</div> :
-          <Answer key={m.id || "a" + i} message={m} writing={writing && i === rows.length - 1}/>)}
+          <Answer admin={admin} key={m.id || "a" + i} message={m} writing={writing && i === rows.length - 1}/>)}
       </div>
     </div>
     <div className="composer-area">
+      {rows.length > 0 && samplePrompts.length > 0 && !busy &&
+        <div className="quick-prompts" aria-label="Sample questions">
+          {samplePrompts.map(q => <button key={q} title={q} onClick={() => suggest(q)}>{q}</button>)}
+        </div>}
       {error && <div className="alert" role="alert">{error}
         {busy === "failed" ? <button className="link" onClick={() => setVersion(v => v + 1)}>Reload</button> :
           retry && <button className="link" onClick={() => send(retry)}><Icon name="retry"/>Retry</button>}</div>}
@@ -191,7 +199,7 @@ export default function ChatView({ dept, admin, status, manage }) {
         </div>
       </form>
       <small className="hint">{offline ? "AI unavailable. Check Ollama and the selected models." :
-        mode === "search" ? "Keyword search uses your local SQLite index." : "Check important details against the original document."}</small>
+        mode === "search" ? "Keyword search uses the MySQL full-text index." : "Check important details against the original document."}</small>
     </div>
   </section>;
 }

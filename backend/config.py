@@ -4,7 +4,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE = Path(__file__).resolve().parent
-load_dotenv(BASE / ".env")
+load_dotenv(BASE / ".env", interpolate=False)
 
 
 def positive(key, default):
@@ -22,7 +22,11 @@ DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen2.5:3b")
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{(BASE / 'company.db').as_posix()}")
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DATABASE_URL.startswith("mysql+pymysql://"):
+    raise RuntimeError("Configure a MySQL database with python run.py. See README.md.")
+DB_POOL_SIZE = positive("DB_POOL_SIZE", 5)
+DB_MAX_OVERFLOW = positive("DB_MAX_OVERFLOW", 5)
 CHROMA_PATH = os.getenv("CHROMA_PATH", str(BASE / "chroma_data"))
 MAX_UPLOAD_MB = positive("MAX_UPLOAD_MB", 12)
 MAX_CHUNKS = positive("MAX_CHUNKS", 1500)

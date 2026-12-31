@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from typing import Literal
 
 from auth import get_current_user, validate_session
-from database import ChatMessage, SessionLocal, User, get_db
+from database import ChatMessage, DocumentRecord, SessionLocal, User, get_db
+from seed_demo import records
 from documents import sanitize_department
 from rag_engine import accessible, answer_events, retrieve
 
@@ -63,6 +64,8 @@ def visible(row, allowed, user):
         return None
     if info.get("document_id") and info["document_id"] not in allowed:
         return None
+    if user.role != "admin":
+        info = {**info, "evidence": []}
     return {"id": row.id, "sender": row.sender, "text": row.content, **info,
             "created_at": row.created_at.isoformat() if row.created_at else None}
 
@@ -71,9 +74,20 @@ def visible(row, allowed, user):
 def my_documents(target_department: str | None = None, db: Session = Depends(get_db),
                  user: User = Depends(get_current_user)):
     dept = department(user, target_department)
-    docs = accessible(db, dept, user.tier)
-    return {"department": dept, "documents": [{"doc_id": key, "filename": name}
-                                              for key, name in docs.items()]}
+    docs = db.query(DocumentRecord).filter(
+        DocumentRecord.department == dept, DocumentRecord.min_tier <= user.tier
+    ).order_by(DocumentRecord.filename).all()
+    examples = {}
+    if any(d.uploaded_by == "demo_loader" for d in docs):
+        examples = {(r["filename"], r["department"], int(r["tier"])): r for r in records()}
+    items = []
+    for d in docs:
+        item = {"doc_id": d.doc_id, "filename": d.filename}
+        sample = examples.get((d.filename, dept, d.min_tier))
+        if sample and d.uploaded_by == "demo_loader":
+            item.update(question=sample["question"], keyword=sample["keyword"])
+        items.append(item)
+    return {"department": dept, "documents": items}
 
 
 @router.get("/chat/history")
@@ -141,15 +155,22 @@ def recheck(db, turn):
         raise HTTPException(409, "Document access changed. Refresh and ask again.")
 
 
+    return user.role == "admin"
+
+
 def complete(turn):
     # StreamingResponse iterates this synchronous generator in its worker pool.
     with SessionLocal() as db:
-        recheck(db, turn)
+        admin = recheck(db, turn)
     tokens = []
     info = {}
-    for event in answer_events(turn.question, turn.dept, turn.evidence, turn.mode, turn.previous):
+    for event in answer_events(turn.question, turn.dept, turn.evidence, turn.mode, turn.previous, admin=admin):
         if event["type"] == "sources":
             info = {k: event[k] for k in ("sources", "evidence", "mode")}
+            if not admin:
+                # Keep only document IDs internally to re-check history after a tier change.
+                info["evidence"] = [{"doc_id": ref["doc_id"]} for ref in turn.evidence]
+                event = {**event, "evidence": []}
         elif event["type"] == "token":
             tokens.append(event["content"])
         yield event

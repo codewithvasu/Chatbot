@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { Icon } from "./Icons";
 
-export default function Answer({ message, writing }) {
-  const refs = message.evidence || [];
+export default function Answer({ message, writing, admin = false }) {
+  const refs = admin ? message.evidence || [] : [];
+  const sources = message.sources || [];
+  const body = admin ? message.text : message.text.replace(/\s*\[\d+\]/g, "").trim();
+  const files = !refs.length && sources.length ? "Source" + (sources.length > 1 ? "s" : "") + " · " + sources.join(", ") : "";
   const [open, setOpen] = useState(null);
   const [copy, setCopy] = useState("Copy");
   const search = ["search", "fallback"].includes(message.mode);
   async function copyAnswer() {
     try {
-      await navigator.clipboard.writeText([message.text, ...refs.map(r =>
+      await navigator.clipboard.writeText([body, ...(files ? [files] : []), ...refs.map(r =>
         "[" + r.number + "] " + r.filename + " · " + r.location + (search ? "\n" + r.excerpt : "")
       )].join("\n"));
       setCopy("Copied");
@@ -21,8 +24,8 @@ export default function Answer({ message, writing }) {
       {search ? "Document search" : "Company AI"}
     </div>
     <div className="prose">
-      {!message.text && writing ? <span className="thinking">Looking through your documents…</span> :
-        message.text.split(/(\[\d+\]|\*\*[^*\n]+\*\*)/g).map((part, i) => {
+      {!body && writing ? <span className="thinking">Looking through your documents…</span> :
+        body.split(/(\[\d+\]|\*\*[^*\n]+\*\*)/g).map((part, i) => {
           const num = Number(part.slice(1, -1));
           if (/^\[\d+\]$/.test(part) && refs.some(r => r.number === num)) {
             return <button key={i} className="cite" onClick={() => setOpen(open === num ? null : num)}
@@ -35,7 +38,7 @@ export default function Answer({ message, writing }) {
     {refs.length > 0 && <div className="references">
       <small>{search ? "Matching passages" : "Retrieved passages"} · {refs.length}</small>
       {refs.map(r => {
-        const expanded = open === r.number || (open === null && search && r.number === 1);
+        const expanded = open === r.number;
         return <div className="passage" key={r.number}>
           <button aria-expanded={expanded} onClick={() => setOpen(expanded ? 0 : r.number)}>
             <span className="num">{r.number}</span><strong>{r.filename}</strong>
@@ -45,7 +48,7 @@ export default function Answer({ message, writing }) {
         </div>;
       })}
     </div>}
-    {!refs.length && message.sources?.length > 0 && <small>{message.sources.join(", ")}</small>}
+    {files && <div className="file-attribution"><Icon name="doc" size={15}/><small>{files}</small></div>}
     {message.text && !writing && <button className="link" onClick={copyAnswer}>
       <Icon size={14} name={copy === "Copied" ? "check" : "copy"}/>{copy}</button>}
   </article>;

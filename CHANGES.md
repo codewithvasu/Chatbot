@@ -1,72 +1,50 @@
-# Company AI 2.0 — what changed and why
+# Focused replies and role-based sources
 
-This version keeps the React/Vite frontend, FastAPI/SQLAlchemy backend, Ollama models, Chroma department collections, SQLite history and three employee access tiers. The enhanced folder is a separate copy. No original account or company record was edited.
+## Apply to the MySQL v3 project
+Stop the server and back up the project and data. Extract the update (the archive with only changed files) into the existing project folder containing run.py. Merge any custom edits first. Replace matching code and built frontend files. Keep backend/.env, .venv, MySQL and chroma_data unchanged. Start with python run.py and refresh the browser with Ctrl+F5. No database migration or re-upload is required. For a full fresh installation see README.md.
 
-## 1. Finding and checking answers
+- Employees see the answer and source filenames. Search and offline fallback show matching filenames only. The server filters passage metadata from chat, streaming and history. The UI omits it from copy and export.
+- Admins can expand retrieved passages by clicking their source rows. Even keyword results start collapsed.
+- New Markdown, plain text and PDF indexing respects paragraph breaks. The prompt also focuses older mixed-topic blocks at question time. Source labels are shown separately from the text sent to Ollama.
+- Test the IT example with “Where is the laptop repair desk in Noida?” Expect B14, second floor. Admins can inspect the source. Employees should see the filename only below the reply.
+- Existing answers are not rewritten. Previously saved history and exported files can still contain source material. The model uses authorized source text internally and may quote facts in generated answers. Review permissions separately.
 
-| Change | Reason and behavior |
+# Company AI 3.0 — MySQL edition
+
+## Database and search
+
+- Replaced the app's SQLite storage with SQLAlchemy, PyMySQL and MySQL InnoDB. The application now stores users, session versions, chat history, document records, file fingerprints and keyword-search passages in MySQL. MySQL is required. SQLite is used by the optional v2 importer to read old data. The separate Chroma vector store can still use SQLite internally.
+- Replaced the SQLite FTS5 query with a MySQL FULLTEXT index and MATCH / AGAINST ranking. A scoped whole-word fallback handles short queries such as HR. Document permission filters apply before results reach the model.
+- Added composite indexes for department, tier and document lookups and for a user's department-specific message history. A foreign key cascades document deletes to searchable passages. Larger reference payloads use MEDIUMTEXT.
+- Configured UTF-8 (utf8mb4) throughout. Usernames remain case-sensitive. Passage search is case-insensitive. Database times use UTC.
+- Added a bounded pool, connection health checks and recycling. The upload flow releases its initial read connection while the embedding model works. This can help concurrent database requests. It does not change Ollama inference speed. No comparative latency benchmark is claimed.
+- Added interactive setup of a separate local database account and an optional read-only v2 import path. Existing company data is never included in the package. The importer requires an empty destination and skips old sessions.
+
+## Interface
+
+- The header now switches between light and dark appearance. The browser remembers your selection.
+- The sidebar shows MySQL connectivity alongside model readiness.
+- Document administration shows file, department and passage counts. People administration shows total, active and administrator counts. Sample records are labelled.
+- The assistant suggests relevant demo questions or keywords based on files that the signed-in user can access. The suggestions remain available during the conversation. They fill the composer without sending automatically.
+
+## Test data and checks
+
+- Nine fictional files span Finance, HR, IT, PM, Sales and Operations. Use python run.py --seed to index them. Repeated loads skip identical content. No preconfigured user passwords are shipped.
+- examples/checks.csv maps every file to its department, tier, question, keyword and expected answer. examples/TESTING.md covers permissions, negative cases, duplicate uploads and offline search.
+- The backend suite uses a dedicated empty MySQL schema and real Chroma with controlled model responses. Additional tests cover short terms, Hindi content and access-filtered sample prompts. The live smoke check uses a second schema and a real Ollama model.
+- The frontend tests cover stream decoding and component rendering, including the new administrative counts. These checks do not replace interactive browser testing.
+
+## Code map
+
+| Files | What changed |
 | --- | --- |
-| Hybrid search | The earlier query used vector neighbors alone. SQLite FTS5 now finds exact words and identifiers. Chroma still finds related meanings. Reciprocal-rank fusion combines the two ranked lists, using the sum of 1 / (60 + rank) per passage. Repeated passage text is removed. |
-| File selection | A new permission-filtered document list lets a person search one file or the entire allowed department. This helps when several files discuss similar policies. |
-| Direct keyword mode | Search returns actual passages without generating an answer. It works for newly indexed SQLite files while Ollama is stopped. If embedding or vector retrieval fails and keywords match, the API labels the result as a fallback. A generation failure instead offers a retry. |
-| Inspectable citations | Previously only filenames were displayed. References now carry a number, filename, source location, document ID and the retrieved text. The same evidence appears in saved history. Selecting a recognized citation opens its passage. A model can still cite the wrong passage, so check important answers. |
-| More focused follow-ups | The previous question can help resolve a short reference such as “What about its limit?” within the same department and file scope. Prior generated answers are excluded from the factual context to avoid repeating mistakes. |
-| Grounding instructions | The prompt separates source data and instructions, asks for citations and exact units, and requests an honest response when information is absent. English, Hindi and Hinglish are supported by the prompt. |
-| Local model choice | New installations use qwen2.5:3b, which passed a live check on this machine. The original llama3.1:8b remains selectable. The embedding model stays nomic-embed-text. No speed or accuracy benchmark is claimed. |
+| run.py, backend/setup_mysql.py, backend/.env.example, backend/config.py and backend/requirements.txt | Launcher, MySQL provisioning, driver and connection settings |
+| backend/database.py and backend/rag_engine.py | SQL schema, pool, indexes, cleanup and keyword retrieval |
+| backend/main.py and backend/chat.py | Database health and scoped question prompts |
+| backend/migrate_v2.py and backend/seed_demo.py | Optional migration and fictional dataset loader |
+| backend/test_database.py, backend/tests and backend/smoke_test.py | Isolated MySQL tests and live model check |
+| frontend/src/App.jsx, frontend/src/components and frontend/src/index.css | Theme switch, model and database status, metrics, sample tags and suggestions |
+| frontend/package files, tests and dist | Version update, markup checks and rebuilt browser assets |
+| README.md and examples | Setup, migration, demo files and expected answers |
 
-## 2. Uploads and indexing
-
-- **PDF, CSV, XLSX and XLS** remain supported. TXT and Markdown were added. PDF citations use page numbers. Spreadsheet citations include the sheet and row range. CSV preserves leading zeros, and text uses numbered sections.
-- **Chunk boundaries** prefer paragraphs, sentences and words. Table rows are grouped into small blocks and wide blocks are split. This keeps references meaningful without putting entire files into a prompt.
-- **File checks** handle empty, malformed, encrypted and unsupported files, alongside file size, page, worksheet, uncompressed workbook and passage limits. This makes failures easier to diagnose.
-- **Dependencies** replace pandas with the standard CSV reader and openpyxl, and explicitly include xlrd for legacy Excel. The old setup advertised XLS without declaring its reader.
-- **Batch embeddings** send up to 16 texts per Ollama request. The original sent one request per passage. This reduces calls during indexing. Actual speed depends on the device and file.
-- **Duplicate prevention** compares content hashes within each department, even if a file was renamed. The same bytes may still be used by a different department.
-- **Failure handling** publishes a document to SQL only after all vector batches succeed. A failure rolls back SQL and attempts vector cleanup. Search also checks the active SQL document list. A failed vector cleanup on deletion is reported separately.
-
-## 3. Access, sessions and privacy
-
-- The server enforces the account's department and tier on both search paths, the document picker and stored evidence. Employees see only their own department in the department list. An unauthorized document ID receives an unavailable response.
-- Account changes invalidate previous sessions. The API checks the account and referenced documents before sending a turn and again before saving it. A downgrade hides answers that rely on newly restricted documents. Already delivered text cannot be recalled.
-- Reusing a deleted username cannot restore that account's session or history through the normal admin workflow. Account deletion also deletes that account's chat history, with an explicit warning in the UI.
-- New accounts require at least ten characters and no more than 72 UTF-8 bytes. Passwords remain bcrypt hashes. Validation errors omit submitted values. Setup creates a random signing key and asks for an admin password locally. The original archive contained matching environment and example configuration files. Treat any previously shared credentials as exposed and rotate them.
-- The browser now keeps the sign-in token in session storage. It responds to expired or revoked tokens by returning to sign-in. Use a dedicated browser session on a shared computer.
-- The delivered archive excludes the original environment configuration, database, vectors, Git history, virtual environment, installed Node modules, caches and logs. The original ZIP was about 184 MB, largely due to machine-specific files.
-
-## 4. Chat and administration
-
-| Area | Change and purpose |
-| --- | --- |
-| Waiting for an answer | The backend sends a completion event after the question and answer commit together. A failed or truncated stream no longer writes partial model output into history. A stop request cancels the browser fetch. A turn already committed by the server can still appear on refresh. |
-| Stream decoding | The browser handles UTF-8 split across reads, a final line without a newline, server errors and disconnections. Retry restores the question. |
-| Long chats | The original request returned the oldest 100 rows. The new view starts with the latest 100 rows in chronological order and loads older pages on demand. |
-| Chat controls | Enter sends, Shift+Enter inserts a line, and the editor grows with the draft. Added stop, retry, copy, suggested questions, confirmation before clearing and export of loaded messages with excerpts. Auto-scroll pauses while reading older content. |
-| Navigation | A redesigned sign-in page and responsive sidebar separate the assistant, documents and user administration. Switching departments resets the active view and aborts pending chat requests to avoid mixed replies. |
-| Administration | Search users or files by name, filter by department, add custom departments, assign tiers, disable accounts and see upload feedback. Destructive buttons include confirmations. |
-| Diagnostics | The status panel distinguishes an offline server, missing models and a ready model service. It refreshes automatically and offers a manual check when unavailable. |
-| Launch | A single Python command sets up the backend and serves the included React build. Vite remains available for development. Example files provide a repeatable demo without real company data. |
-
-## 5. Code map
-
-| File or folder | Responsibility |
-| --- | --- |
-| run.py, backend/setup_admin.py | Private environment, dependencies, first administrator and server startup |
-| backend/config.py, .env.example, requirements.txt | Settings, model defaults, package ranges and limits |
-| backend/auth.py, database.py | Password checks, session versions, duplicate metadata and SQLite search tables |
-| backend/documents.py | Document readers, chunk boundaries, source locations and department validation |
-| backend/ollama_client.py | Model status, batch embeddings and streamed generation |
-| backend/rag_engine.py | Ingestion, cleanup, permission filtering, ranking, prompt construction and search fallback |
-| backend/main.py, chat.py | Authentication, admin routes, validation, chat, history, document list and built frontend hosting |
-| frontend/src/api.js, stream.js | Authenticated requests, error messages and streaming parser |
-| frontend/src/App.jsx, components, index.css | Navigation, sign-in, chat, citations, controls, administration and responsive styles |
-| frontend/package.json, package-lock.json, dist | Test runner, build tooling and the prebuilt browser assets |
-| backend/tests, backend/smoke_test.py, frontend/tests | Offline integration checks, opt-in model check, component markup tests and stream tests |
-| examples, README.md, .gitignore, THIRD_PARTY_NOTICES.txt | Demonstration data, startup and upgrade instructions, local-data exclusions and bundled dependency notices |
-
-## 6. Verification and limits
-
-- **19 backend tests passed** using isolated SQLite and real ChromaDB with deterministic model responses. They cover permissions, downgrades, revoked tokens, deleted users, document scope, duplicate content, indexing rollback, input validation, history, streaming, keyword fallback, ranking, table references and web asset delivery.
-- **8 frontend tests passed** covering UTF-8, incomplete responses, server errors, malformed events, sign-in, chat, administration and citation rendering. The Vite production build completed.
-- **Live model check passed** using Ollama, nomic-embed-text, qwen2.5:3b and ChromaDB. A synthetic CSV returned the correct Noida hotel cap of INR 5,200 with the source rows. This validates one example.
-- **Additional checks** verified two distinct PDF pages and repeatable admin setup. The browser connection timed out, so visual layout and real browser interactions remain unverified. Legacy XLS parsing, an existing production database migration and a fresh internet-based package installation were not exercised.
-- **Source provenance**. The attached download was unavailable. The working source came from the same-named local project archive in Downloads, with the same byte count as the attachment. The source files matched the existing extracted local project. No byte-for-byte comparison with the remote attachment was possible.
+The rest of the v2 application keeps its existing local model choices, department permissions, supported document formats, answer citations, chat streaming, history and export controls.

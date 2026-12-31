@@ -78,6 +78,22 @@ def table_passages(rows, sheet=""):
         yield from emit()
 
 
+def topic_chunks(content):
+    """Keep headings with their paragraph, without spilling into the next topic."""
+    pending = []
+    for block in re.split(r"\n[ \t]*\n+", content.replace("\r\n", "\n")):
+        block = block.strip()
+        if not block:
+            continue
+        if re.fullmatch(r"#{1,6} [^\n]+", block):
+            pending.append(block)
+            continue
+        yield from split_text("\n".join([*pending, block]))
+        pending.clear()
+    if pending:
+        yield from split_text("\n".join(pending))
+
+
 def _extract(ext, data):
     if ext == "pdf":
         from pypdf import PdfReader
@@ -87,7 +103,7 @@ def _extract(ext, data):
         if len(reader.pages) > 500:
             raise ValueError("Split PDFs longer than 500 pages before uploading.")
         for idx, page in enumerate(reader.pages, 1):
-            for part in split_text(page.extract_text() or ""):
+            for part in topic_chunks(page.extract_text() or ""):
                 yield Passage(part, f"Page {idx}")
     elif ext == "xlsx":
         from openpyxl import load_workbook
@@ -117,7 +133,7 @@ def _extract(ext, data):
         if ext == "csv":
             yield from table_passages(csv.reader(StringIO(content, newline=""), strict=True))
         else:
-            for i, part in enumerate(split_text(content), 1):
+            for i, part in enumerate(topic_chunks(content), 1):
                 yield Passage(part, f"Section {i}")
     else:
         raise ValueError("Supported formats are PDF, XLSX, XLS, CSV, TXT and Markdown.")

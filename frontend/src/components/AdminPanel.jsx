@@ -97,7 +97,20 @@ export default function AdminPanel({ page, user, departments, dept, refresh, lim
   const headings = docs ? ["File", "Department", "Min. tier", "Passages", "Added by", "Actions"] :
     ["Username", "Department", "Access", "Status", "Actions"];
 
+  const stats = docs ? [
+    ["Documents", list.length, "files"],
+    ["Departments", new Set(list.map(d => d.department)).size, "book"],
+    ["Indexed passages", list.reduce((n,d) => n + d.chunk_count, 0), "doc"]
+  ] : [
+    ["Accounts", list.length, "users"],
+    ["Active", list.filter(u => u.is_active).length, "check"],
+    ["Administrators", list.filter(u => u.role === "admin").length, "shield"]
+  ];
   return <section className="admin"><div className="admin-body">
+    <div className="metrics">{stats.map(([label, value, icon]) =>
+      <div key={label}><span><Icon name={icon} size={20}/></span>
+        <div><small>{label}</small><strong>{loading ? "…" : value.toLocaleString()}</strong></div>
+      </div>)}</div>
     <div className="card">
       <h2>{docs ? "Add a document" : "Create an account"}</h2>
       <p>{docs ? "PDF, Excel, CSV, TXT or Markdown · Up to " + limit + " MB. Indexing requires the embedding model." :
@@ -134,7 +147,8 @@ export default function AdminPanel({ page, user, departments, dept, refresh, lim
       <div className="table-wrap"><table>
         <thead><tr>{headings.map(h => <th key={h}>{h}</th>)}</tr></thead>
         <tbody>{rows.map(item => <tr key={item.id}>
-          <td><strong>{item.filename || item.username}</strong></td>
+          <td><strong>{item.filename || item.username}</strong>
+            {docs && item.uploaded_by === "demo_loader" && <span className="sample-tag">Sample</span>}</td>
           <td>{title(item.department)}</td>
           {docs ? <><td>Tier {item.min_tier}</td><td>{item.chunk_count}</td><td>{item.uploaded_by}</td></> :
             <><td>{item.role === "admin" ? "Admin" :
